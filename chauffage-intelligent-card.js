@@ -1,4 +1,33 @@
 // =============================================================
+// THEME SOMBRE FIXE
+// =============================================================
+//
+// Les trois cartes gardent toujours le fond et les couleurs du thème
+// sombre, quel que soit le thème (clair ou sombre) du profil de
+// l'utilisateur. Ces variables sont posées sur :host : elles remplacent
+// celles du thème HA à l'intérieur de la carte uniquement.
+// =============================================================
+
+const CI_DARK_THEME = `
+  color-scheme: dark;
+  --primary-text-color: #e1e1e1;
+  --secondary-text-color: #9b9b9b;
+  --disabled-text-color: #6f6f6f;
+  --divider-color: rgba(225, 225, 225, 0.12);
+  --card-background-color: #1c1c1c;
+  --ha-card-background: #1c1c1c;
+  --secondary-background-color: #282828;
+  --primary-color: #03a9f4;
+  --success-color: #43a047;
+  --rgb-success-color: 67, 160, 71;
+  --warning-color: #ffa600;
+  --error-color: #db4437;
+  --info-color: #42a5f5;
+  --yellow-color: #fdd835;
+`;
+
+
+// =============================================================
 // OUTILS PARTAGES PAR LES TROIS CARTES
 // =============================================================
 
@@ -731,6 +760,7 @@ class ChauffageIntelligentCard extends HTMLElement {
 
         :host {
           display: block;
+          ${CI_DARK_THEME}
         }
 
         .card {
@@ -1375,6 +1405,7 @@ class ChauffageIntelligentCentralCard extends HTMLElement {
 
         :host {
           display: block;
+          ${CI_DARK_THEME}
         }
 
         * {
@@ -2383,6 +2414,7 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
 
         :host {
           display: block;
+          ${CI_DARK_THEME}
         }
 
         .card {
