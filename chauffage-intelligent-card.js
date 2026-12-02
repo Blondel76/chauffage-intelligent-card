@@ -1,3 +1,15 @@
+const CI_CARD_VERSION = "2.9.0";
+
+// Affichée une fois dans la console du navigateur (F12 > Console) :
+// permet de vérifier, après une mise à jour HACS, que c'est bien la
+// nouvelle version qui est chargée et pas une ancienne gardée en cache.
+console.info(
+  `%c CHAUFFAGE-INTELLIGENT-CARD %c v${CI_CARD_VERSION} `,
+  "color: #fff; background: #03a9f4; font-weight: 700;",
+  "color: #03a9f4; background: #1c1c1c; font-weight: 700;"
+);
+
+
 // =============================================================
 // THEME SOMBRE FIXE
 // =============================================================
@@ -37,6 +49,62 @@ function ciNormalize(text) {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
+}
+
+// Texte ins\u00e9r\u00e9 dans le HTML (nom de pi\u00e8ce, nom de carte) : les
+// caract\u00e8res < > & " ' sont neutralis\u00e9s pour ne pas casser l'affichage.
+function ciEscape(text) {
+
+  return String(text ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[ch]);
+}
+
+function ciIsAvailable(st) {
+
+  return !!st && st.state !== "unavailable" && st.state !== "unknown";
+}
+
+// Pi\u00e8ce (area) d'une entit\u00e9 du registre : la sienne, sinon celle de son appareil.
+function ciEntityArea(hass, entry) {
+
+  return entry.area_id
+    || (entry.device_id ? hass.devices?.[entry.device_id]?.area_id : null)
+    || null;
+}
+
+// Entit\u00e9s d'un domaine rattach\u00e9es \u00e0 une pi\u00e8ce, filtr\u00e9es par un test optionnel.
+function ciEntitiesInArea(hass, area, domain, test = () => true) {
+
+  if (!area || !hass?.entities) {
+    return [];
+  }
+
+  return Object.entries(hass.entities)
+    .filter(([id, entry]) => id.startsWith(`${domain}.`)
+      && ciEntityArea(hass, entry) === area
+      && test(hass.states[id]))
+    .map(([id]) => id);
+}
+
+// Raisons de l'alerte publi\u00e9es par l'int\u00e9gration (attribut "raisons").
+// Les identifiants d'entit\u00e9 sont remplac\u00e9s par leur nom lisible.
+function ciSecurityReasons(hass, securiteState) {
+
+  const raw = securiteState?.attributes?.raisons;
+
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  return raw.map((reason) => String(reason).replace(
+    /\b[a-z_]+\.[a-z0-9_]+\b/g,
+    (id) => hass.states[id]?.attributes?.friendly_name || id
+  ));
 }
 
 // Humidité : Normal = vert, Élevé = jaune, Très élevé = orange,
@@ -85,6 +153,40 @@ function ciSetChipLevel(chip, level) {
   if (level) {
     chip.classList.add(level);
   }
+}
+
+// Humidité affichée "Niveau - valeur%" : niveau = état texte du capteur
+// de l'intégration (Normal, Élevée...), valeur = capteur d'humidité de la
+// pièce. Renvoie null si aucun des deux n'est disponible.
+function ciHumidity(hass, levelId, valueId) {
+
+  const levelState = levelId ? hass.states[levelId] : null;
+  const level = ciIsAvailable(levelState) ? levelState.state : null;
+  const value = valueId ? parseFloat(hass.states[valueId]?.state) : NaN;
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+  let text = null;
+
+  if (level && Number.isFinite(value)) {
+    text = `${cap(level)} - ${Math.round(value)}%`;
+  } else if (Number.isFinite(value)) {
+    text = `${Math.round(value)}%`;
+  } else if (level) {
+    text = cap(level);
+  }
+
+  return {
+    text,
+    level,
+    value: Number.isFinite(value) ? value : null,
+  };
+}
+
+// Puce fenêtre/porte : Ouverte = rouge, Fermée = vert.
+function ciUpdateWindowChip(chip, label, state) {
+
+  label.textContent = state === "on" ? "Ouverte" : state === "off" ? "Fermée" : "--";
+  ciSetChipLevel(chip, state === "on" ? "error" : state === "off" ? "ok" : "");
 }
 
 // Couleur de l'anneau selon l'état de sécurité (suit le thème HA).
@@ -161,6 +263,243 @@ function ciStatesChanged(card, states, ids) {
   card._lastStates = current;
 
   return true;
+}
+
+// Styles communs à la carte pièce et à la carte capteurs :
+// cadre, en-tête, cadran et puces colorées.
+const CI_ROOM_STYLES = `
+  :host {
+    display: block;
+    ${CI_DARK_THEME}
+  }
+
+  .card {
+    background: var(--ha-card-background, var(--card-background-color));
+    border: 1px solid var(--divider-color);
+    border-radius: var(--ha-card-border-radius, 12px);
+    padding: 16px;
+    box-sizing: border-box;
+    color: var(--primary-text-color);
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .room {
+    font-size: 16px;
+    font-weight: 500;
+  }
+
+  .hidden {
+    display: none !important;
+  }
+
+  .dial-wrap {
+    position: relative;
+    width: 180px;
+    height: 180px;
+    margin: 20px auto 16px;
+  }
+
+  .dial-svg {
+    width: 100%;
+    height: 100%;
+  }
+
+  .dial-track {
+    fill: none;
+    stroke: var(--divider-color);
+    stroke-width: 10;
+  }
+
+  .dial-progress {
+    fill: none;
+    stroke-width: 10;
+    stroke-linecap: round;
+    transform: rotate(-90deg);
+    transform-origin: 90px 90px;
+    transition: stroke-dashoffset 0.4s ease, stroke 0.4s ease;
+  }
+
+  .dial-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .dial-value {
+    font-size: 34px;
+    font-weight: 500;
+    line-height: 1;
+  }
+
+  .dial-sub {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--secondary-text-color);
+  }
+
+  .status-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .status-chip {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    background: var(--secondary-background-color);
+    border-radius: 8px;
+    padding: 8px 4px;
+    font-size: 11px;
+    color: var(--secondary-text-color);
+    text-align: center;
+    transition: background 0.3s ease, color 0.3s ease;
+  }
+
+  .status-chip ha-icon {
+    --mdc-icon-size: 18px;
+    color: var(--secondary-text-color);
+  }
+
+  .status-chip.ok {
+    background: color-mix(in srgb, var(--success-color) 20%, var(--secondary-background-color));
+    color: var(--success-color);
+  }
+
+  .status-chip.caution {
+    background: color-mix(in srgb, var(--yellow-color) 20%, var(--secondary-background-color));
+    color: var(--yellow-color);
+  }
+
+  .status-chip.warn {
+    background: color-mix(in srgb, var(--warning-color) 20%, var(--secondary-background-color));
+    color: var(--warning-color);
+  }
+
+  .status-chip.error {
+    background: color-mix(in srgb, var(--error-color) 20%, var(--secondary-background-color));
+    color: var(--error-color);
+  }
+
+  .status-chip.ok ha-icon { color: var(--success-color); }
+  .status-chip.caution ha-icon { color: var(--yellow-color); }
+  .status-chip.warn ha-icon { color: var(--warning-color); }
+  .status-chip.error ha-icon { color: var(--error-color); }
+
+  /* Raison de l'alerte (orange / rouge) et bouton Réarmer */
+
+  .alert {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.3;
+  }
+
+  .alert ha-icon {
+    flex: none;
+    --mdc-icon-size: 18px;
+  }
+
+  .alert-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .alert.warn {
+    background: color-mix(in srgb, var(--warning-color) 16%, var(--secondary-background-color));
+    color: var(--warning-color);
+  }
+
+  .alert.error {
+    background: color-mix(in srgb, var(--error-color) 16%, var(--secondary-background-color));
+    color: var(--error-color);
+  }
+
+  .rearm {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    border: none;
+    border-radius: 6px;
+    font: inherit;
+    font-weight: 600;
+    color: #fff;
+    background: var(--error-color);
+    cursor: pointer;
+    --mdc-icon-size: 16px;
+  }
+
+  .rearm:active {
+    transform: scale(0.96);
+  }
+
+  .empty {
+    margin-top: 16px;
+    color: var(--secondary-text-color);
+  }
+`;
+
+// Bandeau de raison : visible seulement en orange ou en rouge. Le bouton
+// Réarmer n'apparaît que pour le défaut verrouillé « la température ne
+// monte pas » (binary_sensor.defaut_chauffe_<pièce> à "on"), le seul que
+// le réarmement efface ; les autres causes disparaissent d'elles-mêmes.
+function ciUpdateAlert(hass, els, area, securiteState) {
+
+  if (!els.alert) {
+    return;
+  }
+
+  const level = securiteState?.state === "rouge"
+    ? "error"
+    : securiteState?.state === "orange" ? "warn" : "";
+  const reasons = level ? ciSecurityReasons(hass, securiteState) : [];
+
+  els.alert.classList.toggle("hidden", !level);
+  els.alert.classList.toggle("error", level === "error");
+  els.alert.classList.toggle("warn", level === "warn");
+
+  if (!level) {
+    return;
+  }
+
+  els.alertIcon.setAttribute("icon", level === "error" ? "mdi:alert-octagon" : "mdi:alert");
+  els.alertText.textContent = reasons.length
+    ? reasons.join(" · ")
+    : level === "error" ? "Problème de sécurité" : "À surveiller";
+
+  const fault = hass.states[`binary_sensor.defaut_chauffe_${area}`];
+  const canRearm = fault?.state === "on" && !!hass.states[`button.rearmer_${area}`];
+
+  els.rearm.classList.toggle("hidden", !canRearm);
+}
+
+function ciAlertHtml() {
+
+  return `
+    <div class="alert hidden" data-key="alert">
+      <ha-icon data-key="alertIcon" icon="mdi:alert"></ha-icon>
+      <span class="alert-text" data-key="alertText"></span>
+      <button class="rearm hidden" data-key="rearm" aria-label="Réarmer la pièce">
+        <ha-icon icon="mdi:restart"></ha-icon>
+        <span>Réarmer</span>
+      </button>
+    </div>
+  `;
 }
 
 
@@ -258,6 +597,7 @@ class ChauffageIntelligentCard extends HTMLElement {
       humidite: `sensor.humidite_${area}`,
       tempsChauffeJour: `sensor.heures_chauffe_${area}`,
       boost: `switch.boost_${area}`,
+      defautChauffe: `binary_sensor.defaut_chauffe_${area}`,
 
     };
   }
@@ -314,43 +654,14 @@ class ChauffageIntelligentCard extends HTMLElement {
       return configured;
     }
 
-    const entities = this._hass.entities;
-    const devices = this._hass.devices;
-
-    if (!entities) {
-      return null;
-    }
-
-    const candidates = [];
-
-    for (const [entityId, entry] of Object.entries(entities)) {
-
-      if (!entityId.startsWith("climate.")) {
-        continue;
-      }
-
-      const entityArea = entry.area_id
-        || (devices && entry.device_id ? devices[entry.device_id]?.area_id : null);
-
-      if (entityArea === area) {
-        candidates.push(entityId);
-      }
-    }
-
-    if (candidates.length === 0) {
-      return null;
-    }
-
-    if (candidates.length === 1) {
-      return candidates[0];
-    }
+    const candidates = ciEntitiesInArea(this._hass, area, "climate");
 
     const withPresets = candidates.find((entityId) => {
       const presets = this._hass.states[entityId]?.attributes?.preset_modes;
       return Array.isArray(presets) && presets.length > 0;
     });
 
-    return withPresets || candidates[0];
+    return withPresets || candidates[0] || null;
   }
 
   // ==========================================================
@@ -377,36 +688,10 @@ class ChauffageIntelligentCard extends HTMLElement {
       return switchId;
     }
 
-    const entities = this._hass.entities;
-    const devices = this._hass.devices;
-
-    if (!entities) {
-      return null;
-    }
-
     const openingClasses = ["door", "window", "garage_door", "opening"];
 
-    for (const [entityId, entry] of Object.entries(entities)) {
-
-      if (!entityId.startsWith("binary_sensor.")) {
-        continue;
-      }
-
-      const deviceClass = this._hass.states[entityId]?.attributes?.device_class;
-
-      if (!deviceClass || !openingClasses.includes(deviceClass)) {
-        continue;
-      }
-
-      const entityArea = entry.area_id
-        || (devices && entry.device_id ? devices[entry.device_id]?.area_id : null);
-
-      if (entityArea === area) {
-        return entityId;
-      }
-    }
-
-    return null;
+    return ciEntitiesInArea(this._hass, area, "binary_sensor",
+      (st) => openingClasses.includes(st?.attributes?.device_class))[0] || null;
   }
 
   // ==========================================================
@@ -439,63 +724,9 @@ class ChauffageIntelligentCard extends HTMLElement {
       }
     }
 
-    const entities = this._hass.entities;
-    const devices = this._hass.devices;
-
-    if (!entities) {
-      return null;
-    }
-
-    for (const [entityId, entry] of Object.entries(entities)) {
-
-      if (!entityId.startsWith("sensor.")) {
-        continue;
-      }
-
-      if (this._hass.states[entityId]?.attributes?.device_class !== "humidity") {
-        continue;
-      }
-
-      const entityArea = entry.area_id
-        || (devices && entry.device_id ? devices[entry.device_id]?.area_id : null);
-
-      if (entityArea === area) {
-        return entityId;
-      }
-    }
-
-    return null;
+    return ciEntitiesInArea(this._hass, area, "sensor",
+      (st) => st?.attributes?.device_class === "humidity")[0] || null;
   }
-
-  // ==========================================================
-  // LECTURE D'UNE ENTITE
-  // ==========================================================
-
-  _getState(entityId) {
-
-    if (!entityId || !this._hass) {
-      return "--";
-    }
-
-    const entity = this._hass.states[entityId];
-
-    if (!entity) {
-      return "--";
-    }
-
-    return entity.state;
-  }
-
-  // ==========================================================
-  // TEMPS DE CHAUFFE DU JOUR (sous la consigne)
-  // ==========================================================
-  //
-  // Entité : sensor.heures_chauffe_<pièce> (créée par
-  // l'intégration, en heures, remise à zéro à minuit). Accepte un nombre (unité h / min / s lue dans
-  // l'entité, heures par défaut) ou un texte "HH:MM:SS" / "HH:MM".
-  // Ligne masquée si l'entité n'existe pas.
-  //
-  // ==========================================================
 
 
   // ==========================================================
@@ -599,10 +830,11 @@ class ChauffageIntelligentCard extends HTMLElement {
       return;
     }
 
-    const available = st.state !== "unavailable" && st.state !== "unknown";
+    const available = ciIsAvailable(st);
     const isOn = st.state === "on";
 
     els.boostChip.classList.toggle("clickable", available);
+    els.boostChip.tabIndex = available ? 0 : -1;
     els.boostChip.setAttribute("aria-pressed", available && isOn ? "true" : "false");
     ciSetChipLevel(els.boostChip, available && isOn ? "warn" : "");
 
@@ -637,13 +869,23 @@ class ChauffageIntelligentCard extends HTMLElement {
     const id = this._entities?.boost;
     const st = id && this._hass ? this._hass.states[id] : null;
 
-    if (!st || st.state === "unavailable" || st.state === "unknown") {
+    if (!ciIsAvailable(st)) {
       return;
     }
 
     this._hass.callService("switch", st.state === "on" ? "turn_off" : "turn_on", {
       entity_id: id,
     });
+  }
+
+  // Bouton Réarmer : appuie sur button.rearmer_<pièce> de l'intégration.
+  _rearm() {
+
+    const id = `button.rearmer_${this.config?.area || ""}`;
+
+    if (this._hass?.states[id]) {
+      this._hass.callService("button", "press", { entity_id: id });
+    }
   }
 
   // ==========================================================
@@ -660,30 +902,6 @@ class ChauffageIntelligentCard extends HTMLElement {
 
     return registryName || areaId;
   }
-
-  // ==========================================================
-  // COULEUR DE SECURITE (suit le thème HA, pas de couleur fixe)
-  // ==========================================================
-
-
-  // ==========================================================
-  // COULEUR DES PUCES (humidité, aération, fenêtre)
-  // ==========================================================
-  //
-  // Convertit un texte d'état ("Normal", "Élevé", "Très élevé"...)
-  // en classe CSS : "ok" (vert), "warn" (orange), "error" (rouge)
-  // ou "" (neutre, si l'état n'est pas reconnu).
-  //
-  // ==========================================================
-
-  // Humidité : Normal = vert, Élevé = jaune, Très élevé = orange,
-  // Excessive = rouge. L'ordre des tests compte : "très élevé"
-  // contient "élevé".
-
-  // Aération : Recommandée = vert, Possible = jaune, Peu utile = orange,
-  // Déconseillée = rouge. L'ordre des tests compte : "déconseillée"
-  // contient "conseillée".
-
 
   // ==========================================================
   // RENDU COMPLET (structure + styles)
@@ -705,11 +923,8 @@ class ChauffageIntelligentCard extends HTMLElement {
     this._fenetreEntityId = this._resolveFenetreEntity(area);
     this._humiditeEntityId = this._resolveHumiditeEntity(area);
 
-    let bodyHtml = "";
-
-    if (entities) {
-
-      bodyHtml = `
+    const bodyHtml = entities
+      ? `
         <div class="dial-wrap">
           <svg viewBox="0 0 180 180" class="dial-svg">
             <circle cx="90" cy="90" r="78" class="dial-track" />
@@ -724,6 +939,8 @@ class ChauffageIntelligentCard extends HTMLElement {
             </div>
           </div>
         </div>
+
+        ${ciAlertHtml()}
 
         <div class="status-row">
           <div class="status-chip" data-key="humiditeChip">
@@ -743,45 +960,18 @@ class ChauffageIntelligentCard extends HTMLElement {
             <span data-key="boost">--</span>
           </div>
         </div>
-      `;
-
-    } else {
-
-      bodyHtml = `
+      `
+      : `
         <div class="empty">
           Sélectionne une pièce dans la configuration.
         </div>
       `;
-    }
 
     this.shadowRoot.innerHTML = `
 
       <style>
 
-        :host {
-          display: block;
-          ${CI_DARK_THEME}
-        }
-
-        .card {
-          background: var(--ha-card-background, var(--card-background-color));
-          border: 1px solid var(--divider-color);
-          border-radius: var(--ha-card-border-radius, 12px);
-          padding: 16px;
-          box-sizing: border-box;
-          color: var(--primary-text-color);
-        }
-
-        .header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-        }
-
-        .room {
-          font-size: 16px;
-          font-weight: 500;
-        }
+        ${CI_ROOM_STYLES}
 
         .heating-badge {
           display: flex;
@@ -795,12 +985,12 @@ class ChauffageIntelligentCard extends HTMLElement {
         }
 
         .heating-badge.active {
-          background: rgba(var(--rgb-success-color, 76, 175, 80), 0.15);
-          color: var(--success-color, #4caf50);
+          background: rgba(var(--rgb-success-color), 0.15);
+          color: var(--success-color);
         }
 
-        .status-chip.hidden {
-          display: none;
+        .heating-badge ha-icon {
+          --mdc-icon-size: 16px;
         }
 
         .status-chip.clickable {
@@ -812,56 +1002,10 @@ class ChauffageIntelligentCard extends HTMLElement {
           transform: scale(0.96);
         }
 
-        .heating-badge ha-icon {
-          --mdc-icon-size: 16px;
-        }
-
-        .dial-wrap {
-          position: relative;
-          width: 180px;
-          height: 180px;
-          margin: 20px auto 16px;
-        }
-
-        .dial-svg {
-          width: 100%;
-          height: 100%;
-        }
-
-        .dial-track {
-          fill: none;
-          stroke: var(--divider-color);
-          stroke-width: 10;
-        }
-
-        .dial-progress {
-          fill: none;
-          stroke-width: 10;
-          stroke-linecap: round;
-          transform: rotate(-90deg);
-          transform-origin: 90px 90px;
-          transition: stroke-dashoffset 0.4s ease, stroke 0.4s ease;
-        }
-
-        .dial-center {
-          position: absolute;
-          inset: 0;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-        }
-
-        .dial-value {
-          font-size: 34px;
-          font-weight: 500;
-          line-height: 1;
-        }
-
-        .dial-sub {
-          margin-top: 6px;
-          font-size: 12px;
-          color: var(--secondary-text-color);
+        .status-chip.clickable:focus-visible,
+        .rearm:focus-visible {
+          outline: 2px solid var(--primary-color);
+          outline-offset: 2px;
         }
 
         .dial-heat {
@@ -873,67 +1017,8 @@ class ChauffageIntelligentCard extends HTMLElement {
           color: var(--secondary-text-color);
         }
 
-        .dial-heat.hidden {
-          display: none;
-        }
-
         .dial-heat ha-icon {
           --mdc-icon-size: 13px;
-        }
-
-        .status-row {
-          display: flex;
-          gap: 8px;
-        }
-
-        .status-chip {
-          flex: 1;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 4px;
-          background: var(--secondary-background-color);
-          border-radius: 8px;
-          padding: 8px 4px;
-          font-size: 11px;
-          color: var(--secondary-text-color);
-          text-align: center;
-          transition: background 0.3s ease, color 0.3s ease;
-        }
-
-        .status-chip ha-icon {
-          --mdc-icon-size: 18px;
-          color: var(--secondary-text-color);
-        }
-
-        .status-chip.ok {
-          background: color-mix(in srgb, var(--success-color, #4caf50) 20%, var(--secondary-background-color));
-          color: var(--success-color, #4caf50);
-        }
-
-        .status-chip.caution {
-          background: color-mix(in srgb, var(--yellow-color, #fdd835) 20%, var(--secondary-background-color));
-          color: var(--yellow-color, #fdd835);
-        }
-
-        .status-chip.warn {
-          background: color-mix(in srgb, var(--warning-color, #ff9800) 20%, var(--secondary-background-color));
-          color: var(--warning-color, #ff9800);
-        }
-
-        .status-chip.error {
-          background: color-mix(in srgb, var(--error-color, #f44336) 20%, var(--secondary-background-color));
-          color: var(--error-color, #f44336);
-        }
-
-        .status-chip.ok ha-icon { color: var(--success-color, #4caf50); }
-        .status-chip.caution ha-icon { color: var(--yellow-color, #fdd835); }
-        .status-chip.warn ha-icon { color: var(--warning-color, #ff9800); }
-        .status-chip.error ha-icon { color: var(--error-color, #f44336); }
-
-        .empty {
-          margin-top: 16px;
-          color: var(--secondary-text-color);
         }
 
       </style>
@@ -941,7 +1026,7 @@ class ChauffageIntelligentCard extends HTMLElement {
       <div class="card">
 
         <div class="header">
-          <div class="room">${areaName}</div>
+          <div class="room">${ciEscape(areaName)}</div>
           <div class="heating-badge" data-key="heatingBadge">
             <ha-icon icon="mdi:fire"></ha-icon>
             <span data-key="heatingLabel">--</span>
@@ -953,23 +1038,29 @@ class ChauffageIntelligentCard extends HTMLElement {
       </div>
     `;
 
+    const q = (key) => this.shadowRoot.querySelector(`[data-key="${key}"]`);
+
     this._valueEls = entities
       ? {
-          humidite: this.shadowRoot.querySelector('[data-key="humidite"]'),
-          humiditeChip: this.shadowRoot.querySelector('[data-key="humiditeChip"]'),
-          aeration: this.shadowRoot.querySelector('[data-key="aeration"]'),
-          aerationChip: this.shadowRoot.querySelector('[data-key="aerationChip"]'),
-          fenetreOuverte: this.shadowRoot.querySelector('[data-key="fenetreOuverte"]'),
-          fenetreChip: this.shadowRoot.querySelector('[data-key="fenetreChip"]'),
-          boost: this.shadowRoot.querySelector('[data-key="boost"]'),
-          boostChip: this.shadowRoot.querySelector('[data-key="boostChip"]'),
-          dialValue: this.shadowRoot.querySelector('[data-key="dialValue"]'),
-          dialSub: this.shadowRoot.querySelector('[data-key="dialSub"]'),
-          dialHeat: this.shadowRoot.querySelector('[data-key="dialHeat"]'),
-          dialHeatValue: this.shadowRoot.querySelector('[data-key="dialHeatValue"]'),
-          dialProgress: this.shadowRoot.querySelector('[data-key="dialProgress"]'),
-          heatingBadge: this.shadowRoot.querySelector('[data-key="heatingBadge"]'),
-          heatingLabel: this.shadowRoot.querySelector('[data-key="heatingLabel"]'),
+          humidite: q("humidite"),
+          humiditeChip: q("humiditeChip"),
+          aeration: q("aeration"),
+          aerationChip: q("aerationChip"),
+          fenetreOuverte: q("fenetreOuverte"),
+          fenetreChip: q("fenetreChip"),
+          boost: q("boost"),
+          boostChip: q("boostChip"),
+          dialValue: q("dialValue"),
+          dialSub: q("dialSub"),
+          dialHeat: q("dialHeat"),
+          dialHeatValue: q("dialHeatValue"),
+          dialProgress: q("dialProgress"),
+          heatingBadge: q("heatingBadge"),
+          heatingLabel: q("heatingLabel"),
+          alert: q("alert"),
+          alertIcon: q("alertIcon"),
+          alertText: q("alertText"),
+          rearm: q("rearm"),
         }
       : null;
 
@@ -986,13 +1077,28 @@ class ChauffageIntelligentCard extends HTMLElement {
           entities.humidite,
           entities.tempsChauffeJour,
           entities.boost,
+          entities.defautChauffe,
         ]
       : [];
     this._lastStates = null;
 
-    if (this._valueEls && this._valueEls.boostChip) {
-      this._valueEls.boostChip.addEventListener("click", () => this._toggleBoost());
+    if (this._valueEls) {
+
+      const chip = this._valueEls.boostChip;
+
+      chip.addEventListener("click", () => this._toggleBoost());
+
+      // Clavier (touche Tab puis Entrée ou Espace), comme un vrai bouton
+      chip.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          this._toggleBoost();
+        }
+      });
+
+      this._valueEls.rearm.addEventListener("click", () => this._rearm());
     }
+
     this._lastArea = area;
     this._rendered = true;
 
@@ -1016,9 +1122,11 @@ class ChauffageIntelligentCard extends HTMLElement {
     const els = this._valueEls;
     const circumference = 2 * Math.PI * 78;
 
-    // --- Sécurité (pilote la couleur de l'anneau) ---
-    const securiteState = this._getState(this._entities.securite);
-    const ringColor = ciSecurityColor(securiteState);
+    // --- Sécurité (couleur de l'anneau + raison de l'alerte) ---
+    const securite = this._hass.states[this._entities.securite];
+    const ringColor = ciSecurityColor(securite?.state);
+
+    ciUpdateAlert(this._hass, els, this.config.area || "", securite);
 
     // --- Entité climate de la pièce (thermostat, pas la vanne) ---
     const climateState = this._climateEntityId
@@ -1029,7 +1137,7 @@ class ChauffageIntelligentCard extends HTMLElement {
     const target = climateState?.attributes?.temperature;
     // Chauffe réelle publiée par l'intégration (vanne ouverte + chaudière en
     // gaz, thermostat en électrique) ; à défaut, la demande du thermostat.
-    const securiteAttrs = this._hass.states[this._entities.securite]?.attributes;
+    const securiteAttrs = securite?.attributes;
     const heating = typeof securiteAttrs?.en_chauffe === "boolean"
       ? securiteAttrs.en_chauffe
       : climateState?.attributes?.hvac_action === "heating";
@@ -1079,51 +1187,18 @@ class ChauffageIntelligentCard extends HTMLElement {
     els.heatingLabel.textContent = heatingText;
 
     // --- Humidité : "Niveau - valeur%" ---
-    // Niveau : état texte du capteur de l'intégration (Normal, Élevée...).
-    // Valeur : capteur d'humidité de la pièce (même appareil que la température).
-    const humRaw = this._hass.states[this._entities.humidite]?.state;
-    const niveau = humRaw && humRaw !== "unknown" && humRaw !== "unavailable" ? humRaw : null;
+    const humidity = ciHumidity(this._hass, this._entities.humidite, this._humiditeEntityId);
 
-    const humValue = this._humiditeEntityId
-      ? parseFloat(this._hass.states[this._humiditeEntityId]?.state)
-      : NaN;
-    const valeur = Number.isFinite(humValue) ? humValue : null;
-
-    let humiditeText = "--";
-
-    if (niveau && valeur !== null) {
-      const niveauCap = niveau.charAt(0).toUpperCase() + niveau.slice(1);
-      humiditeText = `${niveauCap} - ${Math.round(valeur)}%`;
-    } else if (valeur !== null) {
-      humiditeText = `${Math.round(valeur)}%`;
-    } else if (niveau) {
-      humiditeText = niveau.charAt(0).toUpperCase() + niveau.slice(1);
-    }
-
-    els.humidite.textContent = humiditeText;
-
-    // Couleur selon le niveau (normal = vert, élevé = jaune, très élevé = orange, excessive = rouge)
-    ciSetChipLevel(els.humiditeChip, ciHumidityClass(niveau));
+    els.humidite.textContent = humidity.text ?? "--";
+    ciSetChipLevel(els.humiditeChip, ciHumidityClass(humidity.level));
 
     // --- Aération ---
-    const aerationState = this._getState(this._entities.aeration);
-    els.aeration.textContent = aerationState === "unknown" ? "--" : aerationState;
-
-    ciSetChipLevel(els.aerationChip, ciAerationClass(aerationState));
+    const aeration = this._hass.states[this._entities.aeration];
+    els.aeration.textContent = ciIsAvailable(aeration) ? aeration.state : "--";
+    ciSetChipLevel(els.aerationChip, ciAerationClass(aeration?.state));
 
     // --- Fenêtre / porte ---
-    const fenetreState = this._getState(this._fenetreEntityId);
-    els.fenetreOuverte.textContent = fenetreState === "on"
-      ? "Ouverte"
-      : fenetreState === "off"
-        ? "Fermée"
-        : "--";
-
-    // Ouverte = rouge, fermée = vert
-    ciSetChipLevel(
-      els.fenetreChip,
-      fenetreState === "on" ? "error" : fenetreState === "off" ? "ok" : ""
-    );
+    ciUpdateWindowChip(els.fenetreChip, els.fenetreOuverte, this._hass.states[this._fenetreEntityId]?.state);
 
     // --- Boost (puce masquée si la pièce n'a pas de boost) ---
     this._updateBoost();
@@ -1230,6 +1305,7 @@ class ChauffageIntelligentCardEditor extends HTMLElement {
           Les entités du chauffage sont sélectionnées
           automatiquement selon la pièce.
         </div>
+        <div class="info">Version ${CI_CARD_VERSION}</div>
       </div>
     `;
 
@@ -1299,8 +1375,7 @@ if (!window.customCards.some(card => card.type === "chauffage-intelligent-card")
 
 
 // =============================================================
-// CARTE CENTRALE (à coller À LA SUITE du code existant, dans
-// le même fichier chauffage-intelligent-card.js)
+// CARTE CENTRALE
 // =============================================================
 //
 // Aucune configuration nécessaire : les entités sont retrouvées
@@ -1915,13 +1990,11 @@ class ChauffageIntelligentCentralCard extends HTMLElement {
     const id = this._ids().master;
     const st = this._hass?.states?.[id];
 
-    if (!st || st.state === "unavailable" || st.state === "unknown") {
+    if (!ciIsAvailable(st)) {
       return;
     }
 
-    const domain = id.split(".")[0];
-
-    this._hass.callService(domain, on ? "turn_on" : "turn_off", {
+    this._hass.callService("switch", on ? "turn_on" : "turn_off", {
       entity_id: id,
     });
   }
@@ -1978,7 +2051,7 @@ class ChauffageIntelligentCentralCard extends HTMLElement {
     // --- Boutons : celui de l'état actuel passe au bleu ---
     const master = states[ids.master];
     const masterState = master?.state;
-    const available = master && masterState !== "unavailable" && masterState !== "unknown";
+    const available = ciIsAvailable(master);
     const isOn = masterState === "on";
 
     els.onBtn.classList.toggle("active", available && isOn);
@@ -2018,9 +2091,7 @@ class ChauffageIntelligentCentralCard extends HTMLElement {
     els.badgeLabel.textContent = badgeText;
 
     // --- Pièces en chauffe : "x / total" + barre ---
-    els.heat.innerHTML = !Number.isFinite(count)
-      ? "--"
-      : `${count}`;
+    els.heat.textContent = Number.isFinite(count) ? `${count}` : "--";
     els.heatBar.style.width = Number.isFinite(count) && hasTotal
       ? `${Math.round(Math.min(count / total, 1) * 100)}%`
       : "0%";
@@ -2034,15 +2105,11 @@ class ChauffageIntelligentCentralCard extends HTMLElement {
       bar.style.width = `${Math.round(ratio * 100)}%`;
     };
 
-    els.froides.innerHTML = froides === null
-      ? "--"
-      : `${froides}`;
+    els.froides.textContent = froides === null ? "--" : `${froides}`;
     els.froidesTile.classList.toggle("error", froides !== null && froides > 0);
     fill(els.froidesBar, froides);
 
-    els.chaudes.innerHTML = chaudes === null
-      ? "--"
-      : `${chaudes}`;
+    els.chaudes.textContent = chaudes === null ? "--" : `${chaudes}`;
     els.chaudesTile.classList.toggle("error", chaudes !== null && chaudes > 0);
     fill(els.chaudesBar, chaudes);
 
@@ -2067,13 +2134,7 @@ class ChauffageIntelligentCentralCard extends HTMLElement {
     // --- Températures du jour (blocs masqués si les capteurs n'existent pas) ---
     const fmtTemp = (id) => {
 
-      const st = states[id];
-
-      if (!st || st.state === "unavailable" || st.state === "unknown") {
-        return "--";
-      }
-
-      const v = parseFloat(st.state);
+      const v = parseFloat(states[id]?.state);
 
       return Number.isFinite(v) ? `${v.toFixed(1)}°` : "--";
     };
@@ -2097,18 +2158,8 @@ class ChauffageIntelligentCentralCard extends HTMLElement {
 
     // --- Mode de la maison (affiché dans le bandeau) ---
     const mode = ids.mode ? states[ids.mode]?.state : null;
-    const modeOk = mode && mode !== "unknown" && mode !== "unavailable";
-
-    els.bannerSub.textContent = modeOk ? `Mode ${mode}` : "Maison";
+    els.bannerSub.textContent = ciIsAvailable(states[ids.mode]) ? `Mode ${mode}` : "Maison";
   }
-
-  // ==========================================================
-  // FORMAT DU TEMPS DE CHAUFFE
-  // ==========================================================
-  // Accepte un nombre (unité h / min / s lue dans l'entité, heures
-  // par défaut) ou un texte "HH:MM:SS" / "HH:MM".
-  // ==========================================================
-
 
   // ==========================================================
   // EDITEUR / TAILLE
@@ -2313,19 +2364,6 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
     return Number.isFinite(v) ? v : null;
   }
 
-  _cap(text) {
-
-    return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
-  }
-
-
-  // Humidité : Normal = vert, Élevé = jaune, Très élevé = orange,
-  // Excessive = rouge (mêmes règles que la carte pièce).
-
-  // Aération : Recommandée = vert, Possible = jaune, Peu utile = orange,
-  // Déconseillée = rouge (mêmes règles que la carte pièce).
-
-
   _getName(area, ids) {
 
     const c = this.config || {};
@@ -2368,6 +2406,7 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
           this._ids.humiditeTexte,
           this._ids.aeration,
           this._ids.fenetre,
+          area ? `binary_sensor.defaut_chauffe_${area}` : null,
         ]
       : [];
     this._lastStates = null;
@@ -2386,6 +2425,8 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
             <div class="dial-sub" data-key="dialSub">--</div>
           </div>
         </div>
+
+        ${ciAlertHtml()}
 
         <div class="status-row">
           <div class="status-chip" data-key="humiditeChip">
@@ -2411,145 +2452,13 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
 
       <style>
-
-        :host {
-          display: block;
-          ${CI_DARK_THEME}
-        }
-
-        .card {
-          background: var(--ha-card-background, var(--card-background-color));
-          border: 1px solid var(--divider-color);
-          border-radius: var(--ha-card-border-radius, 12px);
-          padding: 16px;
-          box-sizing: border-box;
-          color: var(--primary-text-color);
-        }
-
-        .header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-        }
-
-        .room {
-          font-size: 16px;
-          font-weight: 500;
-        }
-
-        .dial-wrap {
-          position: relative;
-          width: 180px;
-          height: 180px;
-          margin: 20px auto 16px;
-        }
-
-        .dial-svg {
-          width: 100%;
-          height: 100%;
-        }
-
-        .dial-track {
-          fill: none;
-          stroke: var(--divider-color);
-          stroke-width: 10;
-        }
-
-        .dial-progress {
-          fill: none;
-          stroke-width: 10;
-          stroke-linecap: round;
-          transform: rotate(-90deg);
-          transform-origin: 90px 90px;
-          transition: stroke-dashoffset 0.4s ease, stroke 0.4s ease;
-        }
-
-        .dial-center {
-          position: absolute;
-          inset: 0;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-        }
-
-        .dial-value {
-          font-size: 34px;
-          font-weight: 500;
-          line-height: 1;
-        }
-
-        .dial-sub {
-          margin-top: 6px;
-          font-size: 12px;
-          color: var(--secondary-text-color);
-        }
-
-        .status-row {
-          display: flex;
-          gap: 8px;
-        }
-
-        .status-chip {
-          flex: 1;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 4px;
-          background: var(--secondary-background-color);
-          border-radius: 8px;
-          padding: 8px 4px;
-          font-size: 11px;
-          color: var(--secondary-text-color);
-          text-align: center;
-          transition: background 0.3s ease, color 0.3s ease;
-        }
-
-        .status-chip.hidden {
-          display: none;
-        }
-
-        .status-chip ha-icon {
-          --mdc-icon-size: 18px;
-          color: var(--secondary-text-color);
-        }
-
-        .status-chip.ok {
-          background: color-mix(in srgb, var(--success-color, #4caf50) 20%, var(--secondary-background-color));
-          color: var(--success-color, #4caf50);
-        }
-
-        .status-chip.caution {
-          background: color-mix(in srgb, var(--yellow-color, #fdd835) 20%, var(--secondary-background-color));
-          color: var(--yellow-color, #fdd835);
-        }
-
-        .status-chip.warn {
-          background: color-mix(in srgb, var(--warning-color, #ff9800) 20%, var(--secondary-background-color));
-          color: var(--warning-color, #ff9800);
-        }
-
-        .status-chip.error {
-          background: color-mix(in srgb, var(--error-color, #f44336) 20%, var(--secondary-background-color));
-          color: var(--error-color, #f44336);
-        }
-
-        .status-chip.ok ha-icon { color: var(--success-color, #4caf50); }
-        .status-chip.caution ha-icon { color: var(--yellow-color, #fdd835); }
-        .status-chip.warn ha-icon { color: var(--warning-color, #ff9800); }
-        .status-chip.error ha-icon { color: var(--error-color, #f44336); }
-
-        .empty {
-          margin-top: 16px;
-          color: var(--secondary-text-color);
-        }
-
+        ${CI_ROOM_STYLES}
       </style>
 
       <div class="card">
 
         <div class="header">
-          <div class="room">${name}</div>
+          <div class="room">${ciEscape(name)}</div>
         </div>
 
         ${bodyHtml}
@@ -2570,8 +2479,18 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
           aerationChip: q("aerationChip"),
           fenetre: q("fenetre"),
           fenetreChip: q("fenetreChip"),
+          alert: q("alert"),
+          alertIcon: q("alertIcon"),
+          alertText: q("alertText"),
+          rearm: q("rearm"),
         }
       : null;
+
+    if (this._els) {
+      this._els.rearm.addEventListener("click", () => {
+        this._hass.callService("button", "press", { entity_id: `button.rearmer_${area}` });
+      });
+    }
 
     this._lastKey = this._configKey();
     this._rendered = true;
@@ -2599,19 +2518,8 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
     const temperature = this._num(ids.temperature);
 
     // --- Humidité : "Niveau - valeur%" ---
-    const humRaw = ids.humiditeTexte ? states[ids.humiditeTexte]?.state : null;
-    const niveau = humRaw && humRaw !== "unknown" && humRaw !== "unavailable" ? humRaw : null;
-    const valeur = this._num(ids.humidite);
-
-    let humiditeText = null;
-
-    if (niveau && valeur !== null) {
-      humiditeText = `${this._cap(niveau)} - ${Math.round(valeur)}%`;
-    } else if (valeur !== null) {
-      humiditeText = `${Math.round(valeur)}%`;
-    } else if (niveau) {
-      humiditeText = this._cap(niveau);
-    }
+    const humidity = ciHumidity(this._hass, ids.humiditeTexte, ids.humidite);
+    const valeur = humidity.value;
 
     // --- Cadran : température, sinon humidité, sinon "--" ---
     // Pas de consigne : la jauge est pleine dès qu'il y a une valeur.
@@ -2635,35 +2543,28 @@ class ChauffageIntelligentSensorCard extends HTMLElement {
 
     els.dialProgress.style.strokeDasharray = `${circumference}`;
     els.dialProgress.style.strokeDashoffset = `${circumference * (1 - ratio)}`;
-    els.dialProgress.style.stroke = ciSecurityColor(
-      ids.securite ? states[ids.securite]?.state : null,
-      "var(--primary-color, #03a9f4)"
-    );
+    const securite = ids.securite ? states[ids.securite] : null;
+
+    els.dialProgress.style.stroke = ciSecurityColor(securite?.state, "var(--primary-color)");
+    ciUpdateAlert(this._hass, els, this.config.area || "", securite);
 
     // --- Puces (masquées quand l'information n'existe pas) ---
-    els.humiditeChip.classList.toggle("hidden", humiditeText === null);
-    els.humidite.textContent = humiditeText ?? "--";
-    ciSetChipLevel(els.humiditeChip, ciHumidityClass(niveau));
+    els.humiditeChip.classList.toggle("hidden", humidity.text === null);
+    els.humidite.textContent = humidity.text ?? "--";
+    ciSetChipLevel(els.humiditeChip, ciHumidityClass(humidity.level));
 
     els.aerationChip.classList.toggle("hidden", !ids.aeration);
 
     if (ids.aeration) {
-      const a = states[ids.aeration]?.state;
-      els.aeration.textContent = a && a !== "unknown" && a !== "unavailable" ? a : "--";
-      ciSetChipLevel(els.aerationChip, ciAerationClass(a));
+      const aeration = states[ids.aeration];
+      els.aeration.textContent = ciIsAvailable(aeration) ? aeration.state : "--";
+      ciSetChipLevel(els.aerationChip, ciAerationClass(aeration?.state));
     }
 
     els.fenetreChip.classList.toggle("hidden", !ids.fenetre);
 
     if (ids.fenetre) {
-      const f = states[ids.fenetre]?.state;
-      els.fenetre.textContent = f === "on" ? "Ouverte" : f === "off" ? "Fermée" : "--";
-
-      // Ouverte = rouge, fermée = vert
-      ciSetChipLevel(
-        els.fenetreChip,
-        f === "on" ? "error" : f === "off" ? "ok" : ""
-      );
+      ciUpdateWindowChip(els.fenetreChip, els.fenetre, states[ids.fenetre]?.state);
     }
   }
 
